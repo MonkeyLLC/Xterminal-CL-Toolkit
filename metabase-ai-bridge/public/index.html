@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Metabase AI Bridge</title>
+    <style>
+      :root {
+        --bg: #0f1419;
+        --panel: #172029;
+        --text: #e7eef7;
+        --muted: #93a4b8;
+        --accent: #3d8bfd;
+        --line: #2a3644;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+        background:
+          radial-gradient(1000px 500px at 10% -10%, #1b2a40 0%, transparent 60%),
+          var(--bg);
+        color: var(--text);
+        min-height: 100vh;
+      }
+      main {
+        max-width: 880px;
+        margin: 0 auto;
+        padding: 48px 20px 80px;
+      }
+      h1 {
+        font-family: "IBM Plex Serif", Georgia, serif;
+        font-weight: 600;
+        font-size: clamp(2rem, 4vw, 3rem);
+        margin: 0 0 12px;
+      }
+      p { color: var(--muted); line-height: 1.55; }
+      .panel {
+        margin-top: 28px;
+        background: color-mix(in srgb, var(--panel) 92%, black);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        overflow: hidden;
+      }
+      .status {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+        padding: 14px 16px;
+        border-bottom: 1px solid var(--line);
+        font-size: 14px;
+      }
+      .pill {
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        padding: 4px 10px;
+        color: var(--muted);
+      }
+      .pill.ok { border-color: #2f6b4a; color: #9fe6bf; }
+      .chat {
+        height: 420px;
+        overflow: auto;
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .msg {
+        max-width: 85%;
+        padding: 10px 12px;
+        border-radius: 12px;
+        white-space: pre-wrap;
+        line-height: 1.45;
+        font-size: 14px;
+      }
+      .msg.user {
+        align-self: flex-end;
+        background: #243447;
+      }
+      .msg.bot {
+        align-self: flex-start;
+        background: #1a222c;
+        border: 1px solid var(--line);
+      }
+      form {
+        display: flex;
+        gap: 8px;
+        padding: 12px;
+        border-top: 1px solid var(--line);
+      }
+      input {
+        flex: 1;
+        background: #10161d;
+        border: 1px solid var(--line);
+        color: var(--text);
+        border-radius: 10px;
+        padding: 12px 14px;
+        font: inherit;
+      }
+      button {
+        background: var(--accent);
+        color: white;
+        border: 0;
+        border-radius: 10px;
+        padding: 0 18px;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:disabled { opacity: 0.5; cursor: wait; }
+      .hint { font-size: 13px; margin-top: 14px; }
+      a { color: #8eb6ff; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Metabase AI Bridge</h1>
+      <p>
+        Metabot 旁路：用 Cursor SDK（customTools）替换内置 AI。本页可直接试聊；完整 BI 界面请打开下方 Metabase 入口。
+      </p>
+      <div class="panel">
+        <div class="status">
+          <span class="pill" id="bridgePill">bridge: …</span>
+          <span class="pill" id="cursorPill">cursor: …</span>
+          <span class="pill" id="modePill">mode: …</span>
+        </div>
+        <div class="chat" id="chat"></div>
+        <form id="form">
+          <input id="input" placeholder="问一句，例如：列出可用数据库" autocomplete="off" />
+          <button type="submit" id="send">发送</button>
+        </form>
+      </div>
+      <p class="hint">
+        完整 Metabase UI（经代理）：
+        <a href="/" id="mbLink">打开本机 Metabase</a>
+        · 无密钥时自动使用 sample/mock 回复。
+      </p>
+    </main>
+    <script>
+      const chat = document.getElementById("chat");
+      const form = document.getElementById("form");
+      const input = document.getElementById("input");
+      const send = document.getElementById("send");
+
+      function addMsg(role, text) {
+        const el = document.createElement("div");
+        el.className = "msg " + role;
+        el.textContent = text;
+        chat.appendChild(el);
+        chat.scrollTop = chat.scrollHeight;
+        return el;
+      }
+
+      async function refreshHealth() {
+        try {
+          const res = await fetch("/health");
+          const data = await res.json();
+          const bridge = document.getElementById("bridgePill");
+          const cursor = document.getElementById("cursorPill");
+          const mode = document.getElementById("modePill");
+          bridge.textContent = "bridge: " + data.status;
+          bridge.classList.toggle("ok", data.status === "ok");
+          cursor.textContent = "cursor: " + (data.cursor ? "on" : "off");
+          cursor.classList.toggle("ok", !!data.cursor);
+          mode.textContent = "mode: " + (data.mock ? "sample" : "live");
+          mode.classList.toggle("ok", !data.mock);
+        } catch (e) {
+          document.getElementById("bridgePill").textContent = "bridge: down";
+        }
+      }
+
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const message = input.value.trim();
+        if (!message) return;
+        input.value = "";
+        addMsg("user", message);
+        const bot = addMsg("bot", "");
+        send.disabled = true;
+        try {
+          const res = await fetch("/api/metabot/agent-streaming", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify({
+              message,
+              profile_id: "internal",
+              conversation_id: crypto.randomUUID(),
+              context: {},
+            }),
+          });
+          if (!res.ok || !res.body) {
+            bot.textContent = "请求失败：" + res.status;
+            return;
+          }
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = "";
+          let text = "";
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const chunks = buf.split("\n");
+            buf = chunks.pop() || "";
+            for (const line of chunks) {
+              if (!line.startsWith("data: ")) continue;
+              const raw = line.slice(6).trim();
+              if (raw === "[DONE]") continue;
+              try {
+                const evt = JSON.parse(raw);
+                if (evt.type === "text-delta" && evt.delta) {
+                  text += evt.delta;
+                  bot.textContent = text;
+                  chat.scrollTop = chat.scrollHeight;
+                } else if (evt.type === "error") {
+                  text += (text ? "\n" : "") + "[error] " + (evt.errorText || "unknown");
+                  bot.textContent = text;
+                }
+              } catch (_) {}
+            }
+          }
+          if (!text) bot.textContent = "(无文本输出)";
+        } catch (err) {
+          bot.textContent = String(err);
+        } finally {
+          send.disabled = false;
+          input.focus();
+        }
+      });
+
+      refreshHealth();
+      setInterval(refreshHealth, 10000);
+      addMsg(
+        "bot",
+        "你好。这是 Cursor SDK 旁路预览。若已登录 Metabase，工具会使用你的会话权限。"
+      );
+    </script>
+  </body>
+</html>
